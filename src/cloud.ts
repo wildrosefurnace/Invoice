@@ -56,7 +56,7 @@ export async function signOutCloud() {
 export async function loadCloudState<TInvoice, TSettings>() {
   const database = requireClient();
   const [invoiceResult, settingsResult] = await Promise.all([
-    database.from("invoices").select("payload").order("created_at", { ascending: false }),
+    database.from("invoices").select("payload").is("archived_at", null).order("created_at", { ascending: false }),
     database.from("business_settings").select("payload").maybeSingle(),
   ]);
   if (invoiceResult.error) throw invoiceResult.error;
@@ -112,7 +112,7 @@ export async function saveCloudInvoices(invoices: Array<{ id: string; number: st
 }
 
 export async function deleteCloudInvoice(invoiceId: string) {
-  const { error } = await requireClient().from("invoices").delete().eq("id", invoiceId);
+  const { error } = await requireClient().rpc("archive_invoice", { target_invoice_id: invoiceId });
   if (error) throw error;
 }
 

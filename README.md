@@ -8,10 +8,10 @@ No customer or invoice examples are preloaded. The app keeps a local offline cac
 
 ## Cloud database and permanent invoice numbers
 
-Supabase provides passwordless email authentication, Postgres storage, row-level security, and a transactional invoice-number counter. Numbers use the permanent sequence `WR-1001`, `WR-1002`, and so on. Reserving a number also creates its draft in the same database transaction, so deleting invoices or changing devices never causes a number to be reused.
+Supabase provides passwordless email authentication, Postgres storage, row-level security, and a transactional invoice-number counter. Numbers use the permanent sequence `WR-1001`, `WR-1002`, and so on. Reserving a number also creates its draft in the same database transaction, so deleting invoices or changing devices never causes a number to be reused. Removing an invoice from the app archives its database record instead of deleting it, preserving the complete business history and invoice order.
 
 1. Create or connect a Supabase project.
-2. Run `supabase/migrations/202607260001_cloud_invoices.sql` in the Supabase SQL Editor.
+2. Run both SQL files in `supabase/migrations/` in filename order using the Supabase SQL Editor.
 3. Copy `.env.example` to `.env.local` and enter the project URL and publishable anon key.
 4. Add the same `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` variables to the Vercel project for Production, Preview, and Development.
 5. In Supabase Authentication URL settings, add the production Vercel domain as the Site URL and an allowed redirect URL.
