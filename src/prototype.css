@@ -229,6 +229,7 @@ textarea { height: auto; min-height: 104px; padding: 12px; resize: vertical; }
 .line-item-heading span { color: var(--wr-text); font-size: 11px; line-height: 1.4; }
 .line-item-heading .icon-button { width: 34px; height: 34px; border: 0; border-radius: 9px; color: var(--wr-danger); background: #fff2f2; }
 .line-item-controls { display: grid; grid-template-columns: 108px 1fr auto; gap: 9px; align-items: end; margin-top: 13px; }
+.filter-size-field { grid-column: 1 / -1; }
 .quantity-stepper { height: 44px; display: grid; grid-template-columns: 34px 40px 34px; border: 1px solid #cbd1dc; border-radius: 9px; overflow: hidden; }
 .quantity-stepper button { display: grid; place-items: center; border: 0; color: var(--wr-green); background: #fff; }
 .quantity-stepper output { display: grid; place-items: center; border-inline: 1px solid var(--wr-line); font-size: 14px; font-weight: 780; }

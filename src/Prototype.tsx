@@ -55,6 +55,7 @@ type LineItem = {
   description: string;
   quantity: number;
   unitPrice: number;
+  filterSize?: string;
 };
 
 type Invoice = {
@@ -100,6 +101,12 @@ const SERVICE_CATALOG: Omit<LineItem, "id" | "quantity">[] = [
     name: "Additional furnace",
     description: "Second furnace at the same property.",
     unitPrice: 39,
+  },
+  {
+    name: "Furnace filter",
+    description: "Replacement furnace filter; enter the required size and price.",
+    unitPrice: 0,
+    filterSize: "",
   },
   {
     name: "HRV cleaning",
@@ -214,6 +221,13 @@ function calculate(invoice: Invoice) {
   const subtotal = invoice.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
   const tax = Math.round(subtotal * (invoice.taxRate / 100) * 100) / 100;
   return { subtotal, tax, total: subtotal + tax };
+}
+
+function lineItemDetails(item: LineItem) {
+  return [
+    item.description,
+    item.filterSize?.trim() ? `Filter size: ${item.filterSize.trim()}` : "",
+  ].filter(Boolean).join(" · ");
 }
 
 function loadInvoices(): Invoice[] {
@@ -477,6 +491,13 @@ function LineItemRow({ item, onUpdate, onRemove }: { item: LineItem; onUpdate: (
         </div>
         <Field label="Unit price"><span className="money-input"><span>$</span><input inputMode="decimal" aria-label={`${item.name} unit price`} value={item.unitPrice} onChange={(event) => onUpdate({ ...item, unitPrice: Math.max(0, Number(event.target.value) || 0) })} /></span></Field>
         <div className="line-total"><span>Line total</span><strong>{money(item.quantity * item.unitPrice)}</strong></div>
+        {item.filterSize !== undefined && (
+          <div className="filter-size-field">
+            <Field label="Filter size">
+              <input value={item.filterSize} placeholder="Example: 16 × 25 × 1" onChange={(event) => onUpdate({ ...item, filterSize: event.target.value })} />
+            </Field>
+          </div>
+        )}
       </div>
     </article>
   );
@@ -504,7 +525,7 @@ function AddServicePanel({ onAdd, onClose }: { onAdd: (item: LineItem) => void; 
                 <button key={service.name} type="button" onClick={() => addCatalog(service)}>
                   <span className="catalog-icon">{service.name.includes("Package") ? <HomeIcon /> : <ReaderIcon />}</span>
                   <span><strong>{service.name}</strong><small>{service.description}</small></span>
-                  <span>{money(service.unitPrice)}<PlusCircledIcon /></span>
+                  <span>{service.unitPrice > 0 ? money(service.unitPrice) : "Set price"}<PlusCircledIcon /></span>
                 </button>
               ))}
             </div>
@@ -603,7 +624,7 @@ function ReviewInvoice({ invoice, settings, onChange, onBack, onEdit, onDelete, 
           </div>
           <section className="review-items">
             <div className="review-items-head"><span>Service</span><span>Qty</span><span>Price</span><span>Total</span></div>
-            {invoice.items.map((item) => <div className="review-item" key={item.id}><span><strong>{item.name}</strong><small>{item.description}</small></span><span>{item.quantity}</span><span>{money(item.unitPrice)}</span><strong>{money(item.quantity * item.unitPrice)}</strong></div>)}
+            {invoice.items.map((item) => <div className="review-item" key={item.id}><span><strong>{item.name}</strong><small>{lineItemDetails(item)}</small></span><span>{item.quantity}</span><span>{money(item.unitPrice)}</span><strong>{money(item.quantity * item.unitPrice)}</strong></div>)}
           </section>
           <Totals invoice={invoice} strong />
           {invoice.notes && <section className="invoice-notes"><span>NOTE</span><p>{invoice.notes}</p></section>}
@@ -848,7 +869,8 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
     const nameLines = documentPdf.splitTextToSize(item.name, 292) as string[];
     documentPdf.setFont("helvetica", "normal");
     documentPdf.setFontSize(7.5);
-    const descriptionLines = item.description ? documentPdf.splitTextToSize(item.description, 292) as string[] : [];
+    const details = lineItemDetails(item);
+    const descriptionLines = details ? documentPdf.splitTextToSize(details, 292) as string[] : [];
     const rowHeight = Math.max(38, nameLines.length * 10 + descriptionLines.length * 9 + 16);
     if (y + rowHeight > pageHeight - 70) addPageForItems();
 
