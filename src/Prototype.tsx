@@ -38,6 +38,7 @@ import {
 
 type Screen = "dashboard" | "invoices" | "editor" | "review" | "signature" | "success" | "settings";
 type InvoiceStatus = "Draft" | "Unpaid" | "Paid";
+type DiscountType = "none" | "percent" | "fixed";
 
 type Customer = {
   name: string;
@@ -66,6 +67,8 @@ type Invoice = {
   customer: Customer;
   items: LineItem[];
   taxRate: number;
+  discountType?: DiscountType;
+  discountValue?: number;
   notes: string;
   status: InvoiceStatus;
   signature: string;
@@ -170,6 +173,8 @@ function createInvoice(invoiceNumber: string, taxRate: number): Invoice {
     customer: { ...EMPTY_CUSTOMER },
     items: [],
     taxRate,
+    discountType: "none",
+    discountValue: 0,
     notes: "Thank you for choosing Wildrose Furnace & Duct Cleaning.",
     status: "Draft",
     signature: "",
@@ -217,10 +222,18 @@ async function mergeLocalInvoicesWithCloud(localInvoices: Invoice[], cloudInvoic
   });
 }
 
-function calculate(invoice: Invoice) {
-  const subtotal = invoice.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
-  const tax = Math.round(subtotal * (invoice.taxRate / 100) * 100) / 100;
-  return { subtotal, tax, total: subtotal + tax };
+export function calculate(invoice: Invoice) {
+  const roundMoney = (value: number) => Math.round(value * 100) / 100;
+  const subtotal = roundMoney(invoice.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0));
+  const requestedDiscount = Math.max(0, invoice.discountValue ?? 0);
+  const discount = invoice.discountType === "percent"
+    ? roundMoney(subtotal * (Math.min(requestedDiscount, 100) / 100))
+    : invoice.discountType === "fixed"
+      ? roundMoney(Math.min(requestedDiscount, subtotal))
+      : 0;
+  const taxableSubtotal = roundMoney(Math.max(0, subtotal - discount));
+  const tax = roundMoney(taxableSubtotal * (invoice.taxRate / 100));
+  return { subtotal, discount, taxableSubtotal, tax, total: roundMoney(taxableSubtotal + tax) };
 }
 
 function lineItemDetails(item: LineItem) {
@@ -546,9 +559,13 @@ function AddServicePanel({ onAdd, onClose }: { onAdd: (item: LineItem) => void; 
 
 function Totals({ invoice, strong = false }: { invoice: Invoice; strong?: boolean }) {
   const values = calculate(invoice);
+  const discountLabel = invoice.discountType === "percent"
+    ? `Discount (${Math.min(Math.max(invoice.discountValue ?? 0, 0), 100)}%)`
+    : "Discount";
   return (
     <section className={`totals-card ${strong ? "totals-card-strong" : ""}`} aria-label="Invoice total">
       <div><span>Subtotal</span><strong>{money(values.subtotal)}</strong></div>
+      {values.discount > 0 && <div className="discount-total"><span>{discountLabel}</span><strong>−{money(values.discount)}</strong></div>}
       <div><span>GST ({invoice.taxRate}%)</span><strong>{money(values.tax)}</strong></div>
       <div className="grand-total"><span>Total</span><strong>{money(values.total)}</strong></div>
     </section>
@@ -587,6 +604,42 @@ function InvoiceEditor({ invoice, onChange, onBack, onSaveDraft, onReview }: { i
           ) : (
             <div className="line-item-list">{invoice.items.map((item) => <LineItemRow key={item.id} item={item} onUpdate={updateItem} onRemove={() => onChange({ ...invoice, items: invoice.items.filter((line) => line.id !== item.id) })} />)}</div>
           )}
+          <div className="discount-controls">
+            <Field label="Discount">
+              <select
+                value={invoice.discountType ?? "none"}
+                onChange={(event) => {
+                  const discountType = event.target.value as DiscountType;
+                  onChange({ ...invoice, discountType, discountValue: discountType === "none" ? 0 : invoice.discountValue ?? 0 });
+                }}
+              >
+                <option value="none">No discount</option>
+                <option value="percent">Percentage (%)</option>
+                <option value="fixed">Fixed amount ($)</option>
+              </select>
+            </Field>
+            {(invoice.discountType ?? "none") !== "none" && (
+              <Field label={invoice.discountType === "percent" ? "Discount percent" : "Discount amount"}>
+                <div className="discount-value-input">
+                  {invoice.discountType === "fixed" && <span>$</span>}
+                  <input
+                    aria-label={invoice.discountType === "percent" ? "Discount percent" : "Discount amount"}
+                    inputMode="decimal"
+                    min="0"
+                    max={invoice.discountType === "percent" ? "100" : undefined}
+                    step="0.01"
+                    type="number"
+                    value={invoice.discountValue ?? 0}
+                    onChange={(event) => {
+                      const value = Math.max(0, Number(event.target.value) || 0);
+                      onChange({ ...invoice, discountValue: invoice.discountType === "percent" ? Math.min(value, 100) : value });
+                    }}
+                  />
+                  {invoice.discountType === "percent" && <span>%</span>}
+                </div>
+              </Field>
+            )}
+          </div>
           <Totals invoice={invoice} />
         </section>
 
@@ -897,19 +950,26 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
     y += rowHeight;
   });
 
-  if (y + 188 > pageHeight - 48) {
+  if (y + 208 > pageHeight - 48) {
     documentPdf.addPage("letter", "portrait");
     addLetterhead(true);
   }
 
   const totalsX = pageWidth - margin - 215;
   const totalsY = y + 18;
-  setFill(greenSoft);
-  documentPdf.roundedRect(totalsX, totalsY, 215, 91, 7, 7, "F");
+  const discountLabel = invoice.discountType === "percent"
+    ? `Discount (${Math.min(Math.max(invoice.discountValue ?? 0, 0), 100)}%)`
+    : "Discount";
   const totals = [
     ["Subtotal", money(values.subtotal)],
+    ...(values.discount > 0 ? [[discountLabel, `−${money(values.discount)}`]] : []),
     [`GST (${invoice.taxRate}%)`, money(values.tax)],
   ];
+  const totalsBoxHeight = values.discount > 0 ? 111 : 91;
+  const totalDividerY = totalsY + 12 + totals.length * 20;
+  const totalTextY = totalDividerY + 23;
+  setFill(greenSoft);
+  documentPdf.roundedRect(totalsX, totalsY, 215, totalsBoxHeight, 7, 7, "F");
   totals.forEach(([label, value], index) => {
     documentPdf.setFont("helvetica", "normal");
     documentPdf.setFontSize(9);
@@ -920,15 +980,15 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
     rightText(value, totalsX + 202, totalsY + 21 + index * 20);
   });
   setDraw(green);
-  documentPdf.line(totalsX + 12, totalsY + 52, totalsX + 203, totalsY + 52);
+  documentPdf.line(totalsX + 12, totalDividerY, totalsX + 203, totalDividerY);
   documentPdf.setFont("helvetica", "bold");
   documentPdf.setFontSize(11);
   setText(navy);
-  documentPdf.text("TOTAL CAD", totalsX + 13, totalsY + 75);
+  documentPdf.text("TOTAL CAD", totalsX + 13, totalTextY);
   documentPdf.setFontSize(15);
   setText(green);
-  rightText(money(values.total), totalsX + 202, totalsY + 75);
-  y = totalsY + 110;
+  rightText(money(values.total), totalsX + 202, totalTextY);
+  y = totalsY + totalsBoxHeight + 19;
 
   if (invoice.notes) {
     documentPdf.setFont("helvetica", "bold");

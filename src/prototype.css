@@ -230,6 +230,12 @@ textarea { height: auto; min-height: 104px; padding: 12px; resize: vertical; }
 .line-item-heading .icon-button { width: 34px; height: 34px; border: 0; border-radius: 9px; color: var(--wr-danger); background: #fff2f2; }
 .line-item-controls { display: grid; grid-template-columns: 108px 1fr auto; gap: 9px; align-items: end; margin-top: 13px; }
 .filter-size-field { grid-column: 1 / -1; }
+.discount-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 16px; padding: 14px; border: 1px solid var(--wr-line); border-radius: 14px; background: #fff; }
+.discount-value-input { display: flex; align-items: center; overflow: hidden; border: 1px solid var(--wr-line); border-radius: 10px; background: #fff; }
+.discount-value-input:focus-within { border-color: var(--wr-green); box-shadow: 0 0 0 3px rgba(31, 127, 39, .11); }
+.discount-value-input span { padding: 0 11px; color: var(--wr-muted); font-weight: 750; }
+.discount-value-input input { min-width: 0; border: 0; border-radius: 0; box-shadow: none; }
+.discount-value-input input:focus { border: 0; box-shadow: none; }
 .quantity-stepper { height: 44px; display: grid; grid-template-columns: 34px 40px 34px; border: 1px solid #cbd1dc; border-radius: 9px; overflow: hidden; }
 .quantity-stepper button { display: grid; place-items: center; border: 0; color: var(--wr-green); background: #fff; }
 .quantity-stepper output { display: grid; place-items: center; border-inline: 1px solid var(--wr-line); font-size: 14px; font-weight: 780; }
@@ -243,6 +249,7 @@ textarea { height: auto; min-height: 104px; padding: 12px; resize: vertical; }
 .totals-card { display: grid; gap: 9px; margin-top: 16px; padding: 16px; border: 1px solid var(--wr-line); border-radius: 14px; background: var(--wr-surface); }
 .totals-card > div { display: flex; align-items: center; justify-content: space-between; color: var(--wr-text); font-size: 13px; }
 .totals-card > div strong { color: var(--wr-navy); }
+.totals-card .discount-total strong { color: var(--wr-danger); }
 .totals-card .grand-total { margin-top: 3px; padding-top: 12px; border-top: 1px solid var(--wr-line); color: var(--wr-navy); font-size: 17px; font-weight: 800; }
 .totals-card .grand-total strong { color: var(--wr-green); font-size: 24px; }
 .totals-card-strong { background: var(--wr-green-soft); }
