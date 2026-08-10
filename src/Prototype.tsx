@@ -5,6 +5,8 @@ import {
   ClipboardCopyIcon,
   Cross2Icon,
   DashboardIcon,
+  EnvelopeClosedIcon,
+  ExitIcon,
   FileTextIcon,
   GearIcon,
   HomeIcon,
@@ -18,9 +20,25 @@ import {
   TrashIcon,
 } from "@radix-ui/react-icons";
 import { useEffect, useState, type ReactNode } from "react";
+import type { Session } from "@supabase/supabase-js";
+import {
+  createCloudInvoiceDraft,
+  deleteCloudInvoice,
+  ensureInvoiceCounterAtLeast,
+  getCloudSession,
+  isCloudConfigured,
+  loadCloudState,
+  saveCloudInvoice,
+  saveCloudInvoices,
+  saveCloudSettings,
+  sendMagicLink,
+  signOutCloud,
+  watchCloudSession,
+} from "./cloud";
 
 type Screen = "dashboard" | "invoices" | "editor" | "review" | "signature" | "success" | "settings";
 type InvoiceStatus = "Draft" | "Unpaid" | "Paid";
+type DiscountType = "none" | "percent" | "fixed";
 
 type Customer = {
   name: string;
@@ -38,6 +56,7 @@ type LineItem = {
   description: string;
   quantity: number;
   unitPrice: number;
+  filterSize?: string;
 };
 
 type Invoice = {
@@ -48,6 +67,8 @@ type Invoice = {
   customer: Customer;
   items: LineItem[];
   taxRate: number;
+  discountType?: DiscountType;
+  discountValue?: number;
   notes: string;
   status: InvoiceStatus;
   signature: string;
@@ -66,6 +87,7 @@ type BusinessSettings = {
 
 const STORAGE_KEY = "wildrose-invoices-v2";
 const SETTINGS_KEY = "wildrose-settings-v1";
+const LOCAL_COUNTER_KEY = "wildrose-invoice-counter-v1";
 
 const SERVICE_CATALOG: Omit<LineItem, "id" | "quantity">[] = [
   {
@@ -82,6 +104,12 @@ const SERVICE_CATALOG: Omit<LineItem, "id" | "quantity">[] = [
     name: "Additional furnace",
     description: "Second furnace at the same property.",
     unitPrice: 39,
+  },
+  {
+    name: "Furnace filter",
+    description: "Replacement furnace filter; enter the required size and price.",
+    unitPrice: 0,
+    filterSize: "",
   },
   {
     name: "HRV cleaning",
@@ -135,32 +163,91 @@ function displayDate(value: string) {
   return new Intl.DateTimeFormat("en-CA", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${value}T12:00:00Z`));
 }
 
-function createInvoice(sequence: number, taxRate: number): Invoice {
+function createInvoice(invoiceNumber: string, taxRate: number): Invoice {
   const today = localDate();
   return {
     id: crypto.randomUUID(),
-    number: `WR-${today.replaceAll("-", "")}-${String(sequence).padStart(3, "0")}`,
+    number: invoiceNumber,
     createdAt: today,
     serviceDate: today,
     customer: { ...EMPTY_CUSTOMER },
     items: [],
     taxRate,
+    discountType: "none",
+    discountValue: 0,
     notes: "Thank you for choosing Wildrose Furnace & Duct Cleaning.",
     status: "Draft",
     signature: "",
   };
 }
 
-function calculate(invoice: Invoice) {
-  const subtotal = invoice.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
-  const tax = Math.round(subtotal * (invoice.taxRate / 100) * 100) / 100;
-  return { subtotal, tax, total: subtotal + tax };
+function nextLocalInvoiceNumber() {
+  const previous = Number(localStorage.getItem(LOCAL_COUNTER_KEY)) || 1000;
+  const next = previous + 1;
+  localStorage.setItem(LOCAL_COUNTER_KEY, String(next));
+  return `WR-${next}`;
+}
+
+function highestPermanentInvoiceNumber(invoices: Invoice[]) {
+  return invoices.reduce((highest, invoice) => {
+    const match = /^WR-(\d+)$/.exec(invoice.number);
+    return match ? Math.max(highest, Number(match[1])) : highest;
+  }, 1000);
+}
+
+async function mergeLocalInvoicesWithCloud(localInvoices: Invoice[], cloudInvoices: Invoice[]) {
+  const cloudIds = new Set(cloudInvoices.map((invoice) => invoice.id));
+  const usedNumbers = new Set(cloudInvoices.map((invoice) => invoice.number));
+  const localOnly = localInvoices.filter((invoice) => !cloudIds.has(invoice.id)).reverse();
+  const allKnownInvoices = [...cloudInvoices, ...localOnly];
+  await ensureInvoiceCounterAtLeast(highestPermanentInvoiceNumber(allKnownInvoices));
+
+  const imported: Invoice[] = [];
+  for (const invoice of localOnly) {
+    if (usedNumbers.has(invoice.number)) {
+      const replacement = await createCloudInvoiceDraft({ ...invoice, number: "" });
+      const renumbered = { ...invoice, number: replacement };
+      imported.push(renumbered);
+      usedNumbers.add(replacement);
+    } else {
+      imported.push(invoice);
+      usedNumbers.add(invoice.number);
+    }
+  }
+  await saveCloudInvoices(imported);
+
+  return [...cloudInvoices, ...imported].sort((left, right) => {
+    const dateOrder = right.createdAt.localeCompare(left.createdAt);
+    return dateOrder || right.number.localeCompare(left.number);
+  });
+}
+
+export function calculate(invoice: Invoice) {
+  const roundMoney = (value: number) => Math.round(value * 100) / 100;
+  const subtotal = roundMoney(invoice.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0));
+  const requestedDiscount = Math.max(0, invoice.discountValue ?? 0);
+  const discount = invoice.discountType === "percent"
+    ? roundMoney(subtotal * (Math.min(requestedDiscount, 100) / 100))
+    : invoice.discountType === "fixed"
+      ? roundMoney(Math.min(requestedDiscount, subtotal))
+      : 0;
+  const taxableSubtotal = roundMoney(Math.max(0, subtotal - discount));
+  const tax = roundMoney(taxableSubtotal * (invoice.taxRate / 100));
+  return { subtotal, discount, taxableSubtotal, tax, total: roundMoney(taxableSubtotal + tax) };
+}
+
+function lineItemDetails(item: LineItem) {
+  return [
+    item.description,
+    item.filterSize?.trim() ? `Filter size: ${item.filterSize.trim()}` : "",
+  ].filter(Boolean).join(" · ");
 }
 
 function loadInvoices(): Invoice[] {
   try {
     if (import.meta.env.DEV && new URLSearchParams(window.location.search).has("reset")) {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(LOCAL_COUNTER_KEY);
       return [];
     }
     const stored = localStorage.getItem(STORAGE_KEY);
@@ -197,6 +284,68 @@ function BrandLockup() {
       </span>
     </div>
   );
+}
+
+function AuthenticationScreen() {
+  const [email, setEmail] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!email.trim()) return;
+    setSending(true);
+    setError("");
+    try {
+      await sendMagicLink(email.trim());
+      setSent(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The sign-in link could not be sent.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="auth-page">
+      <main className="auth-card">
+        <BrandLockup />
+        <div className="auth-icon"><EnvelopeClosedIcon /></div>
+        <p className="eyebrow">SECURE CLOUD ACCESS</p>
+        <h1>{sent ? "Check your email." : "Sign in to your invoices."}</h1>
+        {sent ? (
+          <>
+            <p>We sent a secure sign-in link to <strong>{email}</strong>. Open it on this device to continue.</p>
+            <button className="secondary-button" type="button" onClick={() => setSent(false)}>Use another email</button>
+          </>
+        ) : (
+          <form onSubmit={submit}>
+            <p>Use the business owner’s email. No password is required.</p>
+            <Field label="Email address" required>
+              <input type="email" autoComplete="email" value={email} placeholder="owner@example.com" onChange={(event) => setEmail(event.target.value)} />
+            </Field>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <button className="primary-button" type="submit" disabled={sending || !email.trim()}>
+              {sending ? "Sending…" : "Email me a sign-in link"}
+            </button>
+          </form>
+        )}
+        <p className="auth-privacy">Invoices are private and only available to the signed-in account.</p>
+      </main>
+    </div>
+  );
+}
+
+function CloudStatusNote({ status }: { status: "local" | "loading" | "saving" | "synced" | "error" }) {
+  const content = {
+    local: ["Device storage", "Cloud database setup is still required."],
+    loading: ["Loading cloud records", "Retrieving invoices and settings…"],
+    saving: ["Saving securely", "Changes are being backed up to the cloud."],
+    synced: ["Cloud backup active", "Invoices and numbering are synchronized across devices."],
+    error: ["Cloud connection needs attention", "Your latest changes remain cached on this device."],
+  }[status];
+  return <aside className={`storage-note cloud-status cloud-status-${status}`}><CheckCircledIcon /><div><strong>{content[0]}</strong><span>{content[1]}</span></div></aside>;
 }
 
 function IconButton({ label, children, onClick }: { label: string; children: ReactNode; onClick: () => void }) {
@@ -260,7 +409,7 @@ function InvoiceCard({ invoice, onOpen }: { invoice: Invoice; onOpen: () => void
   );
 }
 
-function Dashboard({ invoices, onNew, onOpen, onNavigate }: { invoices: Invoice[]; onNew: () => void; onOpen: (invoice: Invoice) => void; onNavigate: (screen: Screen) => void }) {
+function Dashboard({ invoices, onNew, onOpen, onNavigate, syncStatus }: { invoices: Invoice[]; onNew: () => void; onOpen: (invoice: Invoice) => void; onNavigate: (screen: Screen) => void; syncStatus: "local" | "loading" | "saving" | "synced" | "error" }) {
   const paid = invoices.filter((invoice) => invoice.status === "Paid").reduce((sum, invoice) => sum + calculate(invoice).total, 0);
   const outstanding = invoices.filter((invoice) => invoice.status === "Unpaid").reduce((sum, invoice) => sum + calculate(invoice).total, 0);
   return (
@@ -273,6 +422,8 @@ function Dashboard({ invoices, onNew, onOpen, onNavigate }: { invoices: Invoice[
           <p>Create accurate invoices, collect approval, and send a PDF before leaving the customer’s home.</p>
           <button className="primary-button hero-button" type="button" onClick={onNew}><PlusIcon /> New invoice</button>
         </section>
+
+        <CloudStatusNote status={syncStatus} />
 
         <section className="metric-grid" aria-label="Invoice totals">
           <article><span>Outstanding</span><strong>{money(outstanding)}</strong><small>{invoices.filter((invoice) => invoice.status === "Unpaid").length} unpaid</small></article>
@@ -353,6 +504,13 @@ function LineItemRow({ item, onUpdate, onRemove }: { item: LineItem; onUpdate: (
         </div>
         <Field label="Unit price"><span className="money-input"><span>$</span><input inputMode="decimal" aria-label={`${item.name} unit price`} value={item.unitPrice} onChange={(event) => onUpdate({ ...item, unitPrice: Math.max(0, Number(event.target.value) || 0) })} /></span></Field>
         <div className="line-total"><span>Line total</span><strong>{money(item.quantity * item.unitPrice)}</strong></div>
+        {item.filterSize !== undefined && (
+          <div className="filter-size-field">
+            <Field label="Filter size">
+              <input value={item.filterSize} placeholder="Example: 16 × 25 × 1" onChange={(event) => onUpdate({ ...item, filterSize: event.target.value })} />
+            </Field>
+          </div>
+        )}
       </div>
     </article>
   );
@@ -380,7 +538,7 @@ function AddServicePanel({ onAdd, onClose }: { onAdd: (item: LineItem) => void; 
                 <button key={service.name} type="button" onClick={() => addCatalog(service)}>
                   <span className="catalog-icon">{service.name.includes("Package") ? <HomeIcon /> : <ReaderIcon />}</span>
                   <span><strong>{service.name}</strong><small>{service.description}</small></span>
-                  <span>{money(service.unitPrice)}<PlusCircledIcon /></span>
+                  <span>{service.unitPrice > 0 ? money(service.unitPrice) : "Set price"}<PlusCircledIcon /></span>
                 </button>
               ))}
             </div>
@@ -401,9 +559,13 @@ function AddServicePanel({ onAdd, onClose }: { onAdd: (item: LineItem) => void; 
 
 function Totals({ invoice, strong = false }: { invoice: Invoice; strong?: boolean }) {
   const values = calculate(invoice);
+  const discountLabel = invoice.discountType === "percent"
+    ? `Discount (${Math.min(Math.max(invoice.discountValue ?? 0, 0), 100)}%)`
+    : "Discount";
   return (
     <section className={`totals-card ${strong ? "totals-card-strong" : ""}`} aria-label="Invoice total">
       <div><span>Subtotal</span><strong>{money(values.subtotal)}</strong></div>
+      {values.discount > 0 && <div className="discount-total"><span>{discountLabel}</span><strong>−{money(values.discount)}</strong></div>}
       <div><span>GST ({invoice.taxRate}%)</span><strong>{money(values.tax)}</strong></div>
       <div className="grand-total"><span>Total</span><strong>{money(values.total)}</strong></div>
     </section>
@@ -442,6 +604,42 @@ function InvoiceEditor({ invoice, onChange, onBack, onSaveDraft, onReview }: { i
           ) : (
             <div className="line-item-list">{invoice.items.map((item) => <LineItemRow key={item.id} item={item} onUpdate={updateItem} onRemove={() => onChange({ ...invoice, items: invoice.items.filter((line) => line.id !== item.id) })} />)}</div>
           )}
+          <div className="discount-controls">
+            <Field label="Discount">
+              <select
+                value={invoice.discountType ?? "none"}
+                onChange={(event) => {
+                  const discountType = event.target.value as DiscountType;
+                  onChange({ ...invoice, discountType, discountValue: discountType === "none" ? 0 : invoice.discountValue ?? 0 });
+                }}
+              >
+                <option value="none">No discount</option>
+                <option value="percent">Percentage (%)</option>
+                <option value="fixed">Fixed amount ($)</option>
+              </select>
+            </Field>
+            {(invoice.discountType ?? "none") !== "none" && (
+              <Field label={invoice.discountType === "percent" ? "Discount percent" : "Discount amount"}>
+                <div className="discount-value-input">
+                  {invoice.discountType === "fixed" && <span>$</span>}
+                  <input
+                    aria-label={invoice.discountType === "percent" ? "Discount percent" : "Discount amount"}
+                    inputMode="decimal"
+                    min="0"
+                    max={invoice.discountType === "percent" ? "100" : undefined}
+                    step="0.01"
+                    type="number"
+                    value={invoice.discountValue ?? 0}
+                    onChange={(event) => {
+                      const value = Math.max(0, Number(event.target.value) || 0);
+                      onChange({ ...invoice, discountValue: invoice.discountType === "percent" ? Math.min(value, 100) : value });
+                    }}
+                  />
+                  {invoice.discountType === "percent" && <span>%</span>}
+                </div>
+              </Field>
+            )}
+          </div>
           <Totals invoice={invoice} />
         </section>
 
@@ -479,7 +677,7 @@ function ReviewInvoice({ invoice, settings, onChange, onBack, onEdit, onDelete, 
           </div>
           <section className="review-items">
             <div className="review-items-head"><span>Service</span><span>Qty</span><span>Price</span><span>Total</span></div>
-            {invoice.items.map((item) => <div className="review-item" key={item.id}><span><strong>{item.name}</strong><small>{item.description}</small></span><span>{item.quantity}</span><span>{money(item.unitPrice)}</span><strong>{money(item.quantity * item.unitPrice)}</strong></div>)}
+            {invoice.items.map((item) => <div className="review-item" key={item.id}><span><strong>{item.name}</strong><small>{lineItemDetails(item)}</small></span><span>{item.quantity}</span><span>{money(item.unitPrice)}</span><strong>{money(item.quantity * item.unitPrice)}</strong></div>)}
           </section>
           <Totals invoice={invoice} strong />
           {invoice.notes && <section className="invoice-notes"><span>NOTE</span><p>{invoice.notes}</p></section>}
@@ -518,7 +716,7 @@ function SignatureScreen({ invoice, onBack, onComplete }: { invoice: Invoice; on
   );
 }
 
-function SuccessScreen({ invoice, onShare, onDone }: { invoice: Invoice; onShare: () => void; onDone: () => void }) {
+function SuccessScreen({ invoice, cloudEnabled, onShare, onDone }: { invoice: Invoice; cloudEnabled: boolean; onShare: () => void; onDone: () => void }) {
   return (
     <div className="app-page success-page">
       <main className="success-content">
@@ -526,7 +724,7 @@ function SuccessScreen({ invoice, onShare, onDone }: { invoice: Invoice; onShare
         <span className="success-check"><CheckCircledIcon /></span>
         <p className="eyebrow">INVOICE SAVED</p>
         <h1>Ready to send.</h1>
-        <p>{invoice.number} is saved on this device{invoice.signature ? ` and signed by ${invoice.signature}` : ""}.</p>
+        <p>{invoice.number} is saved {cloudEnabled ? "to the secure cloud" : "on this device"}{invoice.signature ? ` and signed by ${invoice.signature}` : ""}.</p>
         <Totals invoice={invoice} strong />
         <button className="primary-button" type="button" onClick={onShare}><Share2Icon /> Share invoice PDF</button>
         <button className="secondary-button" type="button" onClick={onDone}>Back to home</button>
@@ -535,14 +733,14 @@ function SuccessScreen({ invoice, onShare, onDone }: { invoice: Invoice; onShare
   );
 }
 
-function SettingsScreen({ settings, onChange, onNavigate }: { settings: BusinessSettings; onChange: (settings: BusinessSettings) => void; onNavigate: (screen: Screen) => void }) {
+function SettingsScreen({ settings, syncStatus, userEmail, onChange, onNavigate, onSignOut }: { settings: BusinessSettings; syncStatus: "local" | "loading" | "saving" | "synced" | "error"; userEmail?: string; onChange: (settings: BusinessSettings) => void; onNavigate: (screen: Screen) => void; onSignOut?: () => void }) {
   return (
     <div className="app-page has-bottom-nav">
       <AppHeader />
       <main className="page-scroll settings-page">
         <p className="eyebrow">BUSINESS PROFILE</p>
         <h1>Settings</h1>
-        <p className="page-lede">These details appear on every new invoice and stay on this device.</p>
+        <p className="page-lede">These details appear on every new invoice and synchronize with the business account.</p>
         <section className="settings-card">
           <Field label="Business name"><input value={settings.businessName} onChange={(event) => onChange({ ...settings, businessName: event.target.value })} /></Field>
           <Field label="Business address"><input value={settings.address} placeholder="Business address" onChange={(event) => onChange({ ...settings, address: event.target.value })} /></Field>
@@ -552,7 +750,13 @@ function SettingsScreen({ settings, onChange, onNavigate }: { settings: Business
           <Field label="Business hours"><input value={settings.hours} placeholder="Open 9 AM – 9 PM · 7 days a week" onChange={(event) => onChange({ ...settings, hours: event.target.value })} /></Field>
           <Field label="Default GST rate"><span className="percent-input"><input inputMode="decimal" value={settings.taxRate} onChange={(event) => onChange({ ...settings, taxRate: Math.max(0, Number(event.target.value) || 0) })} /><span>%</span></span></Field>
         </section>
-        <aside className="storage-note"><GearIcon /><div><strong>Device-only storage</strong><span>Invoices are saved in this browser. Cloud backup and multi-device access are not included yet.</span></div></aside>
+        <CloudStatusNote status={syncStatus} />
+        {userEmail && (
+          <section className="account-card">
+            <div><strong>Signed in</strong><span>{userEmail}</span></div>
+            <button className="text-button" type="button" onClick={onSignOut}><ExitIcon /> Sign out</button>
+          </section>
+        )}
       </main>
       <BottomNavigation active="settings" onChange={onNavigate} />
     </div>
@@ -718,7 +922,8 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
     const nameLines = documentPdf.splitTextToSize(item.name, 292) as string[];
     documentPdf.setFont("helvetica", "normal");
     documentPdf.setFontSize(7.5);
-    const descriptionLines = item.description ? documentPdf.splitTextToSize(item.description, 292) as string[] : [];
+    const details = lineItemDetails(item);
+    const descriptionLines = details ? documentPdf.splitTextToSize(details, 292) as string[] : [];
     const rowHeight = Math.max(38, nameLines.length * 10 + descriptionLines.length * 9 + 16);
     if (y + rowHeight > pageHeight - 70) addPageForItems();
 
@@ -745,19 +950,26 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
     y += rowHeight;
   });
 
-  if (y + 188 > pageHeight - 48) {
+  if (y + 208 > pageHeight - 48) {
     documentPdf.addPage("letter", "portrait");
     addLetterhead(true);
   }
 
   const totalsX = pageWidth - margin - 215;
   const totalsY = y + 18;
-  setFill(greenSoft);
-  documentPdf.roundedRect(totalsX, totalsY, 215, 91, 7, 7, "F");
+  const discountLabel = invoice.discountType === "percent"
+    ? `Discount (${Math.min(Math.max(invoice.discountValue ?? 0, 0), 100)}%)`
+    : "Discount";
   const totals = [
     ["Subtotal", money(values.subtotal)],
+    ...(values.discount > 0 ? [[discountLabel, `−${money(values.discount)}`]] : []),
     [`GST (${invoice.taxRate}%)`, money(values.tax)],
   ];
+  const totalsBoxHeight = values.discount > 0 ? 111 : 91;
+  const totalDividerY = totalsY + 12 + totals.length * 20;
+  const totalTextY = totalDividerY + 23;
+  setFill(greenSoft);
+  documentPdf.roundedRect(totalsX, totalsY, 215, totalsBoxHeight, 7, 7, "F");
   totals.forEach(([label, value], index) => {
     documentPdf.setFont("helvetica", "normal");
     documentPdf.setFontSize(9);
@@ -768,15 +980,15 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
     rightText(value, totalsX + 202, totalsY + 21 + index * 20);
   });
   setDraw(green);
-  documentPdf.line(totalsX + 12, totalsY + 52, totalsX + 203, totalsY + 52);
+  documentPdf.line(totalsX + 12, totalDividerY, totalsX + 203, totalDividerY);
   documentPdf.setFont("helvetica", "bold");
   documentPdf.setFontSize(11);
   setText(navy);
-  documentPdf.text("TOTAL CAD", totalsX + 13, totalsY + 75);
+  documentPdf.text("TOTAL CAD", totalsX + 13, totalTextY);
   documentPdf.setFontSize(15);
   setText(green);
-  rightText(money(values.total), totalsX + 202, totalsY + 75);
-  y = totalsY + 110;
+  rightText(money(values.total), totalsX + 202, totalTextY);
+  y = totalsY + totalsBoxHeight + 19;
 
   if (invoice.notes) {
     documentPdf.setFont("helvetica", "bold");
@@ -843,22 +1055,101 @@ async function shareInvoicePdf(invoice: Invoice, settings: BusinessSettings) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export default function Prototype() {
+function InvoiceApplication({ session, onSignOut }: { session: Session | null; onSignOut?: () => void }) {
+  const cloudEnabled = Boolean(session);
   const [screen, setScreen] = useState<Screen>("dashboard");
   const [invoices, setInvoices] = useState<Invoice[]>(loadInvoices);
   const [settings, setSettings] = useState<BusinessSettings>(loadSettings);
   const [activeInvoice, setActiveInvoice] = useState<Invoice | null>(null);
   const [reviewOrigin, setReviewOrigin] = useState<"editor" | "list">("editor");
+  const [cloudReady, setCloudReady] = useState(!cloudEnabled);
+  const [syncStatus, setSyncStatus] = useState<"local" | "loading" | "saving" | "synced" | "error">(cloudEnabled ? "loading" : "local");
+  const [creatingInvoice, setCreatingInvoice] = useState(false);
 
   useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(invoices)); }, [invoices]);
   useEffect(() => { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }, [settings]);
 
-  const nextSequence = invoices.length + 1;
+  useEffect(() => {
+    if (!cloudEnabled) return;
+    let cancelled = false;
+    const localInvoices = loadInvoices();
+    const localSettings = loadSettings();
+
+    void loadCloudState<Invoice, BusinessSettings>()
+      .then(async (cloud) => {
+        if (cancelled) return;
+        const mergedInvoices = await mergeLocalInvoicesWithCloud(localInvoices, cloud.invoices);
+        if (!cancelled) setInvoices(mergedInvoices);
+
+        if (cloud.settings) {
+          setSettings({ ...DEFAULT_SETTINGS, ...cloud.settings });
+        } else {
+          await saveCloudSettings(localSettings);
+          setSettings(localSettings);
+        }
+
+        if (!cancelled) {
+          setCloudReady(true);
+          setSyncStatus("synced");
+        }
+      })
+      .catch((reason) => {
+        console.error("Cloud initialization failed", reason);
+        if (!cancelled) {
+          setCloudReady(true);
+          setSyncStatus("error");
+        }
+      });
+
+    return () => { cancelled = true; };
+  }, [cloudEnabled]);
+
+  useEffect(() => {
+    if (!cloudEnabled || !cloudReady) return;
+    const timeout = window.setTimeout(() => {
+      setSyncStatus("saving");
+      void saveCloudSettings(settings)
+        .then(() => setSyncStatus("synced"))
+        .catch((reason) => {
+          console.error("Cloud settings save failed", reason);
+          setSyncStatus("error");
+        });
+    }, 500);
+    return () => window.clearTimeout(timeout);
+  }, [cloudEnabled, cloudReady, settings]);
+
+  const persistInvoice = (invoice: Invoice) => {
+    if (!cloudEnabled) return;
+    setSyncStatus("saving");
+    void saveCloudInvoice(invoice)
+      .then(() => setSyncStatus("synced"))
+      .catch((reason) => {
+        console.error("Cloud invoice save failed", reason);
+        setSyncStatus("error");
+      });
+  };
+
   const navigate = (next: Screen) => setScreen(next);
-  const startInvoice = () => {
-    setActiveInvoice(createInvoice(nextSequence, settings.taxRate));
-    setReviewOrigin("editor");
-    setScreen("editor");
+  const startInvoice = async () => {
+    if (creatingInvoice || (cloudEnabled && !cloudReady)) return;
+    setCreatingInvoice(true);
+    try {
+      const draft = createInvoice(cloudEnabled ? "" : nextLocalInvoiceNumber(), settings.taxRate);
+      const invoice = cloudEnabled
+        ? { ...draft, number: await createCloudInvoiceDraft(draft) }
+        : draft;
+      setActiveInvoice(invoice);
+      setInvoices((current) => [invoice, ...current.filter((item) => item.id !== invoice.id)]);
+      setReviewOrigin("editor");
+      setSyncStatus(cloudEnabled ? "synced" : "local");
+      setScreen("editor");
+    } catch (reason) {
+      console.error("Invoice number reservation failed", reason);
+      setSyncStatus("error");
+      window.alert("The next invoice number could not be reserved. Check the internet connection and try again.");
+    } finally {
+      setCreatingInvoice(false);
+    }
   };
   const openInvoice = (invoice: Invoice) => {
     setActiveInvoice({ ...invoice, customer: { ...invoice.customer }, items: invoice.items.map((item) => ({ ...item })) });
@@ -869,6 +1160,7 @@ export default function Prototype() {
     const saved = { ...invoice, status: status ?? invoice.status };
     setActiveInvoice(saved);
     setInvoices((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+    persistInvoice(saved);
     return saved;
   };
 
@@ -876,15 +1168,50 @@ export default function Prototype() {
     return <InvoiceEditor invoice={activeInvoice} onChange={setActiveInvoice} onBack={() => setScreen("dashboard")} onSaveDraft={() => { saveInvoice(activeInvoice, "Draft"); setScreen("dashboard"); }} onReview={() => { setReviewOrigin("editor"); setScreen("review"); }} />;
   }
   if (screen === "review" && activeInvoice) {
-    return <ReviewInvoice invoice={activeInvoice} settings={settings} onChange={setActiveInvoice} onBack={() => setScreen(reviewOrigin === "editor" ? "editor" : "invoices")} onEdit={() => { setReviewOrigin("editor"); setScreen("editor"); }} onDelete={() => { setInvoices((current) => current.filter((invoice) => invoice.id !== activeInvoice.id)); setActiveInvoice(null); setScreen("dashboard"); }} onSignature={() => setScreen("signature")} onSave={() => { const saved = saveInvoice(activeInvoice, activeInvoice.status === "Draft" ? "Unpaid" : activeInvoice.status); setActiveInvoice(saved); setScreen("success"); }} onShare={() => void shareInvoicePdf(activeInvoice, settings)} />;
+    return <ReviewInvoice invoice={activeInvoice} settings={settings} onChange={setActiveInvoice} onBack={() => setScreen(reviewOrigin === "editor" ? "editor" : "invoices")} onEdit={() => { setReviewOrigin("editor"); setScreen("editor"); }} onDelete={() => { setInvoices((current) => current.filter((invoice) => invoice.id !== activeInvoice.id)); if (cloudEnabled) void deleteCloudInvoice(activeInvoice.id).catch((reason) => { console.error("Cloud invoice delete failed", reason); setSyncStatus("error"); }); setActiveInvoice(null); setScreen("dashboard"); }} onSignature={() => setScreen("signature")} onSave={() => { const saved = saveInvoice(activeInvoice, activeInvoice.status === "Draft" ? "Unpaid" : activeInvoice.status); setActiveInvoice(saved); setScreen("success"); }} onShare={() => void shareInvoicePdf(activeInvoice, settings)} />;
   }
   if (screen === "signature" && activeInvoice) {
     return <SignatureScreen invoice={activeInvoice} onBack={() => setScreen("review")} onComplete={(name) => { const signed = { ...activeInvoice, signature: name, signedAt: localDate(), status: activeInvoice.status === "Paid" ? "Paid" : "Unpaid" as InvoiceStatus }; saveInvoice(signed); setScreen("success"); }} />;
   }
   if (screen === "success" && activeInvoice) {
-    return <SuccessScreen invoice={activeInvoice} onShare={() => void shareInvoicePdf(activeInvoice, settings)} onDone={() => { setActiveInvoice(null); setScreen("dashboard"); }} />;
+    return <SuccessScreen invoice={activeInvoice} cloudEnabled={cloudEnabled} onShare={() => void shareInvoicePdf(activeInvoice, settings)} onDone={() => { setActiveInvoice(null); setScreen("dashboard"); }} />;
   }
-  if (screen === "invoices") return <InvoicesScreen invoices={invoices} onNew={startInvoice} onOpen={openInvoice} onNavigate={navigate} />;
-  if (screen === "settings") return <SettingsScreen settings={settings} onChange={setSettings} onNavigate={navigate} />;
-  return <Dashboard invoices={invoices} onNew={startInvoice} onOpen={openInvoice} onNavigate={navigate} />;
+  if (screen === "invoices") return <InvoicesScreen invoices={invoices} onNew={() => void startInvoice()} onOpen={openInvoice} onNavigate={navigate} />;
+  if (screen === "settings") return <SettingsScreen settings={settings} syncStatus={syncStatus} userEmail={session?.user.email} onChange={setSettings} onNavigate={navigate} onSignOut={onSignOut} />;
+  return <Dashboard invoices={invoices} onNew={() => void startInvoice()} onOpen={openInvoice} onNavigate={navigate} syncStatus={syncStatus} />;
+}
+
+export default function Prototype() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(!isCloudConfigured);
+
+  useEffect(() => {
+    if (!isCloudConfigured) return;
+    let active = true;
+    void getCloudSession()
+      .then((current) => {
+        if (active) {
+          setSession(current);
+          setAuthReady(true);
+        }
+      })
+      .catch((reason) => {
+        console.error("Cloud session could not be loaded", reason);
+        if (active) setAuthReady(true);
+      });
+    const unsubscribe = watchCloudSession((current) => {
+      setSession(current);
+      setAuthReady(true);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  if (!authReady) {
+    return <div className="auth-page"><main className="auth-card auth-loading"><BrandLockup /><p>Opening secure invoices…</p></main></div>;
+  }
+  if (isCloudConfigured && !session) return <AuthenticationScreen />;
+  return <InvoiceApplication session={session} onSignOut={isCloudConfigured ? () => { void signOutCloud(); } : undefined} />;
 }

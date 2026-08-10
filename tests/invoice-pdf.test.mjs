@@ -7,7 +7,7 @@ import { createServer } from "vite";
 test("generates a complete branded Wildrose invoice PDF", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false } });
   try {
-    const { pdfBlob } = await server.ssrLoadModule("/src/Prototype.tsx");
+    const { calculate, pdfBlob } = await server.ssrLoadModule("/src/Prototype.tsx");
     const logoBytes = await readFile(resolve("public/brand-mark-pdf.png"));
     const logo = `data:image/png;base64,${logoBytes.toString("base64")}`;
     const invoice = {
@@ -34,13 +34,16 @@ test("generates a complete branded Wildrose invoice PDF", async () => {
         },
         {
           id: "service-2",
-          name: "Dryer vent cleaning",
-          description: "Dryer vent line cleared of lint and buildup.",
+          name: "Furnace filter",
+          description: "Replacement furnace filter; enter the required size and price.",
           quantity: 1,
-          unitPrice: 39,
+          unitPrice: 24,
+          filterSize: "16 × 25 × 1",
         },
       ],
       taxRate: 5,
+      discountType: "percent",
+      discountValue: 10,
       notes: "Thank you for choosing Wildrose Furnace & Duct Cleaning.",
       status: "Paid",
       signature: "Alex Johnson",
@@ -55,6 +58,21 @@ test("generates a complete branded Wildrose invoice PDF", async () => {
       hours: "Open 9 AM – 9 PM · 7 days a week",
       taxRate: 5,
     };
+
+    assert.deepEqual(calculate(invoice), {
+      subtotal: 143,
+      discount: 14.3,
+      taxableSubtotal: 128.7,
+      tax: 6.44,
+      total: 135.14,
+    });
+    assert.deepEqual(calculate({ ...invoice, discountType: "fixed", discountValue: 20 }), {
+      subtotal: 143,
+      discount: 20,
+      taxableSubtotal: 123,
+      tax: 6.15,
+      total: 129.15,
+    });
 
     const blob = await pdfBlob(invoice, settings, logo);
     const bytes = Buffer.from(await blob.arrayBuffer());
