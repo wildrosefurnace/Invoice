@@ -69,6 +69,7 @@ input, textarea, select { font-size: 16px; }
 .brand-words { display: grid; line-height: 1; min-width: 0; }
 .brand-words strong { color: var(--wr-navy); font-size: 16px; font-weight: 850; letter-spacing: 1.45px; }
 .brand-words small { margin-top: 5px; color: var(--wr-green); font-size: 7px; font-weight: 850; letter-spacing: 1.35px; white-space: nowrap; }
+.brand-tagline { margin-top: 4px; color: var(--wr-text); font-size: 7px; font-weight: 650; letter-spacing: .35px; white-space: nowrap; }
 
 .icon-button {
   width: 42px;
@@ -290,7 +291,11 @@ textarea { height: auto; min-height: 104px; padding: 12px; resize: vertical; }
 .review-scroll { bottom: calc(83px + var(--wr-safe-bottom)); padding: 18px 14px 24px; background: var(--wr-surface); }
 .invoice-paper { max-width: 720px; margin: 0 auto; padding: 21px 18px; border: 1px solid var(--wr-line); border-radius: 16px; background: #fff; box-shadow: 0 8px 26px rgba(7, 22, 79, .06); }
 .paper-brand { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding-bottom: 18px; border-bottom: 2px solid var(--wr-navy); }
-.paper-brand > div { display: grid; justify-items: end; gap: 4px; }
+.paper-brand > div:last-child { display: grid; justify-items: end; gap: 4px; }
+.paper-brand .letterhead-brand { align-items: center; gap: 10px; }
+.paper-brand .letterhead-brand .brand-mark { width: 45px; height: 45px; }
+.paper-brand .letterhead-brand .brand-words strong { font-size: 18px; }
+.paper-brand .letterhead-brand .brand-words small { font-size: 7.4px; }
 .paper-brand > div span, .billing-grid section > span, .invoice-notes > span, .signature-preview > span { color: var(--wr-green); font-size: 9px; font-weight: 850; letter-spacing: 1px; }
 .paper-brand > div strong { font-size: 12px; text-align: right; }
 .paper-contact-line { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px 14px; padding: 10px 0; border-bottom: 1px solid var(--wr-line); color: var(--wr-text); font-size: 8.5px; line-height: 1.35; text-align: center; }
@@ -422,8 +427,11 @@ textarea { height: auto; min-height: 104px; padding: 12px; resize: vertical; }
   .address-row .field:last-child { grid-column: 1 / -1; }
   .line-item-controls { grid-template-columns: 108px 1fr; }
   .line-total { grid-column: 1 / -1; grid-auto-flow: column; justify-content: space-between; }
-  .paper-brand .brand-words small { display: none; }
-  .paper-brand .brand-mark { width: 28px; height: 28px; }
+  .paper-brand .letterhead-brand { gap: 6px; }
+  .paper-brand .letterhead-brand .brand-mark { width: 32px; height: 32px; }
+  .paper-brand .letterhead-brand .brand-words strong { font-size: 13px; letter-spacing: 1px; }
+  .paper-brand .letterhead-brand .brand-words small { font-size: 5.4px; letter-spacing: .8px; }
+  .paper-brand .letterhead-brand .brand-tagline { font-size: 5.4px; }
   .invoice-meta-grid { grid-template-columns: 1fr 1fr; }
   .invoice-meta-grid label { grid-column: 1 / -1; }
 }

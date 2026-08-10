@@ -274,13 +274,14 @@ function loadSettings(): BusinessSettings {
   }
 }
 
-function BrandLockup() {
+function BrandLockup({ letterhead = false }: { letterhead?: boolean }) {
   return (
-    <div className="brand-lockup" aria-label="Wildrose Furnace and Duct Cleaning">
+    <div className={`brand-lockup ${letterhead ? "letterhead-brand" : ""}`} aria-label="Wildrose Furnace and Duct Cleaning">
       <img src={`${import.meta.env.BASE_URL}brand-mark.svg`} alt="" className="brand-mark" />
       <span className="brand-words">
         <strong>WILDROSE</strong>
         <small>FURNACE &amp; DUCT CLEANING</small>
+        {letterhead && <span className="brand-tagline">CLEAN AIR STARTS HERE</span>}
       </span>
     </div>
   );
@@ -660,7 +661,7 @@ function ReviewInvoice({ invoice, settings, onChange, onBack, onEdit, onDelete, 
       <AppHeader title="Review invoice" onBack={onBack} action={<IconButton label="Share invoice PDF" onClick={onShare}><Share2Icon /></IconButton>} />
       <main className="page-scroll review-scroll">
         <section className="invoice-paper">
-          <div className="paper-brand"><BrandLockup /><div><span>INVOICE</span><strong>{invoice.number}</strong></div></div>
+          <div className="paper-brand"><BrandLockup letterhead /><div><span>INVOICE</span><strong>{invoice.number}</strong></div></div>
           <div className="paper-contact-line">
             <span>{settings.phone}</span>
             <span>{settings.website}</span>
