@@ -107,7 +107,7 @@ const SERVICE_CATALOG: Omit<LineItem, "id" | "quantity">[] = [
   },
   {
     name: "Furnace filter",
-    description: "Replacement furnace filter; enter the required size and price.",
+    description: "Replacement furnace filter.",
     unitPrice: 0,
     filterSize: "",
   },

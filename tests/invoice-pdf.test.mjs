@@ -35,7 +35,7 @@ test("generates a complete branded Wildrose invoice PDF", async () => {
         {
           id: "service-2",
           name: "Furnace filter",
-          description: "Replacement furnace filter; enter the required size and price.",
+          description: "Replacement furnace filter.",
           quantity: 1,
           unitPrice: 24,
           filterSize: "16 × 25 × 1",
