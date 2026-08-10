@@ -811,7 +811,7 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
   const addLetterhead = (continuation = false) => {
     setFill(green);
     documentPdf.rect(0, 0, pageWidth, 7, "F");
-    documentPdf.addImage(logo, "PNG", margin, 28, 45, 45);
+    documentPdf.addImage(logo, "PNG", margin, 31, 50, 50);
     documentPdf.setFont("helvetica", "bold");
     documentPdf.setFontSize(18);
     setText(navy);
@@ -962,7 +962,7 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
     : "Discount";
   const totals = [
     ["Subtotal", money(values.subtotal)],
-    ...(values.discount > 0 ? [[discountLabel, `−${money(values.discount)}`]] : []),
+    ...(values.discount > 0 ? [[discountLabel, `-${money(values.discount)}`]] : []),
     [`GST (${invoice.taxRate}%)`, money(values.tax)],
   ];
   const totalsBoxHeight = values.discount > 0 ? 111 : 91;

@@ -3,6 +3,7 @@ dist/
 test-results/
 playwright-report/
 tmp/
+output/
 .DS_Store
 .env
 .env.*
