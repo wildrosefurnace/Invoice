@@ -809,21 +809,20 @@ export async function pdfBlob(invoice: Invoice, settings: BusinessSettings, logo
   const rightText = (value: string, x: number, atY: number) => documentPdf.text(value, x, atY, { align: "right" });
 
   const addLetterhead = (continuation = false) => {
-    const brandCenterX = margin + 101;
     setFill(green);
     documentPdf.rect(0, 0, pageWidth, 7, "F");
-    documentPdf.addImage(logo, "PNG", brandCenterX - 15, 8, 30, 30);
+    documentPdf.addImage(logo, "PNG", margin, 28, 45, 45);
     documentPdf.setFont("helvetica", "bold");
     documentPdf.setFontSize(18);
     setText(navy);
-    documentPdf.text("WILDROSE", brandCenterX, 48, { align: "center" });
+    documentPdf.text("WILDROSE", margin + 55, 48);
     documentPdf.setFontSize(7.4);
     setText(green);
-    documentPdf.text("FURNACE & DUCT CLEANING", brandCenterX, 62, { align: "center" });
+    documentPdf.text("FURNACE & DUCT CLEANING", margin + 55, 62);
     documentPdf.setFont("helvetica", "normal");
     documentPdf.setFontSize(7.5);
     setText(text);
-    documentPdf.text("CLEAN AIR STARTS HERE", brandCenterX, 72, { align: "center" });
+    documentPdf.text("CLEAN AIR STARTS HERE", margin + 55, 72);
 
     documentPdf.setFont("helvetica", "bold");
     documentPdf.setFontSize(continuation ? 12 : 20);
